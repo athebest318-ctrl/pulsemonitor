@@ -1,0 +1,9 @@
+.env
+vendor/
+node_modules/
+dist/
+*.log
+
+backend/certs/*
+!backend/certs/.gitkeep
+*.csv

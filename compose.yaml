@@ -1,0 +1,136 @@
+name: pulsemonitor
+x-backend-environment: &backend-env
+  APP_ENV: local
+  APP_DEBUG: "false"
+  APP_KEY: ${APP_KEY:-base64:WnZzSlVsZDBpRHBaNlBvdnpJUXMwdXJTS3RldVY2M1k=}
+  APP_TIMEZONE: UTC
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_DATABASE: ${POSTGRES_DB:-pulsemonitor}
+  DB_USERNAME: ${POSTGRES_USER:-pulse}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:-pulse_dev_password}
+  REDIS_HOST: redis
+  CACHE_STORE: redis
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_USER: ${RABBITMQ_USER:-pulse}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pulse_dev_password}
+  MONITOR_ALLOWED_HOSTS: ${MONITOR_ALLOWED_HOSTS:-demo-api,host.docker.internal,mini-shop}
+  MONITOR_ALLOW_MUTATING_TESTS: ${MONITOR_ALLOW_MUTATING_TESTS:-false}
+  COLLECT_INTERVAL: ${COLLECT_INTERVAL:-2}
+  METRIC_RETENTION_HOURS: ${METRIC_RETENTION_HOURS:-24}
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  environment: *backend-env
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  restart: unless-stopped
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pulsemonitor}
+      POSTGRES_USER: ${POSTGRES_USER:-pulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pulse_dev_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-pulse}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pulse_dev_password}
+    ports: ["127.0.0.1:${RABBITMQ_PORT:-15672}:15672"]
+    volumes: ["rabbitdata:/var/lib/rabbitmq"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  backend:
+    <<: *backend
+    command: ["sh","-c","php artisan migrate --force && php artisan pulse:seed && php artisan serve --host=0.0.0.0 --port=8000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  collector:
+    <<: *backend
+    command: ["php", "artisan", "pulse:collect"]
+    depends_on:
+      backend: {condition: service_healthy}
+  worker:
+    <<: *backend
+    command: ["php", "artisan", "pulse:worker"]
+    depends_on:
+      backend: {condition: service_healthy}
+  gateway:
+    build: ./gateway
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+  frontend:
+    build: ./frontend
+    ports: ["127.0.0.1:${PULSE_PORT:-8088}:80"]
+    depends_on:
+      backend: {condition: service_healthy}
+      gateway: {condition: service_started}
+    restart: unless-stopped
+  demo-api:
+    build: ./demo
+    mem_limit: 256m
+    expose: ["8080"]
+    ports: ["127.0.0.1:8089:8080"]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    depends_on:
+      backend: {condition: service_healthy}
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-pulse_dev_password}
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    volumes:
+      - grafdata:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+    restart: unless-stopped
+volumes:
+  pgdata:
+  redisdata:
+  rabbitdata:
+  promdata:
+  grafdata:

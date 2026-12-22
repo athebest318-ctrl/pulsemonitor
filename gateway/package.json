@@ -1,0 +1,1 @@
+{"name":"pulse-websocket","private":true,"type":"module","dependencies":{"ioredis":"^5.4.2","ws":"^8.18.0"}}
